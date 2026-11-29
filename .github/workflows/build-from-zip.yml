@@ -1,0 +1,77 @@
+name: build-ios15
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unzip source
+        run: |
+          unzip -q -o CarWithin-ios15-src.zip -d .
+          ls CarWithin-ios15 | head -20
+
+      - name: Select Xcode
+        run: |
+          ls /Applications | grep -i Xcode || true
+          for v in 16.4 16.3 16.2 16.1 16.0 26.6; do
+            if [ -d "/Applications/Xcode_$v.app" ]; then
+              sudo xcode-select -s "/Applications/Xcode_$v.app"
+              echo "Using Xcode_$v"
+              break
+            fi
+          done
+          xcodebuild -version
+
+      - name: Build unsigned app
+        working-directory: CarWithin-ios15
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            2>&1 | tee ../build.log
+
+      - name: Inspect binary
+        if: always()
+        working-directory: CarWithin-ios15
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "APP=$APP"
+          if [ -z "$APP" ]; then exit 1; fi
+          plutil -p "$APP/Info.plist" | grep -E 'MinimumOSVersion|CFBundleIdentifier|CFBundleVersion' || true
+          BIN="$APP/$(basename "$APP" .app)"
+          otool -l "$BIN" | grep -A4 LC_BUILD_VERSION || true
+          echo "--- iOS16+ symbols ---"
+          nm -u "$BIN" | grep -E 'NavigationStack|NavigationPath|EnabledTextSelectability' || echo none
+          lipo -info "$BIN" || true
+
+      - name: Package IPA
+        run: |
+          APP=$(find CarWithin-ios15/build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          if [ -z "$APP" ]; then exit 1; fi
+          rm -rf Payload && mkdir -p Payload && cp -R "$APP" Payload/
+          zip -qry CarWithin-ios15-unsigned.ipa Payload
+          ls -lh CarWithin-ios15-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-ios15-unsigned
+          path: CarWithin-ios15-unsigned.ipa
+          retention-days: 30
